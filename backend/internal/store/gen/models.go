@@ -323,6 +323,14 @@ type ReleaseToken struct {
 	LastUsedAt pgtype.Timestamptz
 }
 
+type SignIn struct {
+	ID        pgtype.UUID
+	UserID    pgtype.UUID
+	SessionID pgtype.UUID
+	Method    string
+	SignedAt  pgtype.Timestamptz
+}
+
 type StatementAdmission struct {
 	ID         int64
 	UserID     pgtype.UUID

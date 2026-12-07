@@ -16,6 +16,7 @@ const (
 	ModeStore        = "store"
 	ModeLDAP         = "ldap"
 	ModeGoogle       = "google"
+	ModeIAP          = "iap"
 	ModeTrustedLocal = "trusted-local"
 )
 
@@ -159,8 +160,8 @@ func NewVerifier(
 		return NewStoreVerifier(repo)
 	case ModeLDAP:
 		return NewLDAPVerifier(directory, repo, defaultRoles)
-	case ModeGoogle:
-		return NewDeclaredOnlyVerifier(repo)
+	case ModeGoogle, ModeIAP:
+		return NewDeclaredOnlyVerifierFor(mode, repo)
 	case ModeTrustedLocal:
 		return NewTrustedLocalVerifier(repo)
 	default:
@@ -170,25 +171,36 @@ func NewVerifier(
 
 // DeclaredOnlyVerifier authenticates only FEAT-056 declared local accounts on
 // the password endpoint while interactive operators sign in through Google
-// Workspace OIDC.
+// Workspace OIDC or arrive through Identity-Aware Proxy.
 //
 // Non-declared accounts, unknown names, and service accounts all compare
 // against the dummy hash and return ErrInvalidCredentials so response timing
 // does not reveal which declared accounts exist.
 type DeclaredOnlyVerifier struct {
 	repo Repository
+	mode string
 }
 
 // NewDeclaredOnlyVerifier returns a verifier for AVIOR_AUTH_MODE=google.
 func NewDeclaredOnlyVerifier(repo Repository) (*DeclaredOnlyVerifier, error) {
+	return NewDeclaredOnlyVerifierFor(ModeGoogle, repo)
+}
+
+// NewDeclaredOnlyVerifierFor returns the declared-only verifier for mode,
+// which is google or iap: the two modes whose operators never present a
+// password to Avior.
+func NewDeclaredOnlyVerifierFor(mode string, repo Repository) (*DeclaredOnlyVerifier, error) {
 	if repo == nil {
 		return nil, errors.New("auth: repository is required")
 	}
-	return &DeclaredOnlyVerifier{repo: repo}, nil
+	if mode != ModeGoogle && mode != ModeIAP {
+		return nil, fmt.Errorf("auth: declared-only verification is for %s or %s, not %q", ModeGoogle, ModeIAP, mode)
+	}
+	return &DeclaredOnlyVerifier{repo: repo, mode: mode}, nil
 }
 
 // Mode implements [CredentialVerifier].
-func (v *DeclaredOnlyVerifier) Mode() string { return ModeGoogle }
+func (v *DeclaredOnlyVerifier) Mode() string { return v.mode }
 
 // Verify implements [CredentialVerifier].
 func (v *DeclaredOnlyVerifier) Verify(ctx context.Context, username, password, code string) (Account, error) {

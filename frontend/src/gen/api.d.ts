@@ -2676,7 +2676,7 @@ export interface components {
          *      */
         AuthMethods: {
             /** @enum {string} */
-            mode: "store" | "ldap" | "google" | "trusted-local";
+            mode: "store" | "ldap" | "google" | "iap" | "trusted-local";
             /** @description Whether POST /auth/login accepts credentials. */
             password: boolean;
             /** @description Whether GET /auth/google/start is configured. */

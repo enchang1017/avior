@@ -386,7 +386,7 @@ func assembleHarness(
 		BaseURL: "/api/v1",
 		Middlewares: []gen.MiddlewareFunc{
 			validator,
-			api.Authenticate(sessions),
+			api.Authenticate(sessions, api.WithSecureCookies(secureCookies)),
 			api.AuthenticateToken(tokens),
 			api.AuthenticateRelease(shared.store),
 		},

@@ -263,7 +263,7 @@ func buildHandler(
 		BaseURL: "/api/v1",
 		Middlewares: []gen.MiddlewareFunc{
 			validator,
-			api.Authenticate(sessions),
+			api.Authenticate(sessions, api.WithSecureCookies(cfg.SecureCookies), api.WithAuthLogger(log)),
 			// After the session and before the release token: a cookie wins,
 			// and an API token that does not resolve falls through to be tried
 			// as a release token. See AuthenticateToken.
@@ -666,6 +666,22 @@ func openSessions(
 			return nil, err
 		}
 		service.UseGoogle(googleAuth)
+	}
+	if cfg.AuthMode == config.AuthModeIAP {
+		iapAuth, err := auth.NewIAPAuthenticator(
+			auth.NewHTTPIAPKeys(auth.IAPPublicKeysURL, 5*time.Second),
+			metadata,
+			auth.IAPConfig{
+				Audience:       cfg.IAPAudience,
+				AllowedDomains: cfg.IAPAllowedDomains,
+				DefaultRoles:   cfg.IAPDefaultRoles,
+				Logger:         log,
+			},
+		)
+		if err != nil {
+			return nil, fmt.Errorf("wire identity-aware proxy authenticator: %w", err)
+		}
+		service.UseIAP(iapAuth)
 	}
 	return service, nil
 }

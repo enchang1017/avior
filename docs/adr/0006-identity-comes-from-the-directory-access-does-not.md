@@ -238,6 +238,32 @@ rules and operational limits govern that boundary:
   break-glass accounts should use separate non-email names (for example
   `avior_admin`).
 
+### 2026-12-07 amendment — Identity-Aware Proxy (FEAT-078)
+
+`AVIOR_AUTH_MODE=iap` lets Google Cloud Identity-Aware Proxy vouch for an
+operator, on the same terms as the directory and Google Workspace: IAP's
+signed assertion (`x-goog-iap-jwt-assertion`) proves who the operator is, and
+nothing else is read from it. Who may pass IAP at all is IAP's IAM policy; what
+an operator may do once inside is Avior's `app_user` and `app_user_role`, as
+before. No Google group is read.
+
+- **The assertion is the only input.** It is verified (ES256 against IAP's
+  published keys, issuer, the configured backend-service audience, expiry) on
+  every request. The unsigned `x-goog-authenticated-user-*` headers are never
+  read: anything that reaches the backend without passing IAP can set them.
+- **One binding for a Google account, whichever path it came through.** An IAP
+  subject `accounts.google.com:<id>` is bound as (`https://accounts.google.com`,
+  `<id>`), the pair Google Workspace sign-in binds, so a deployment that moves
+  from `google` to `iap` keeps its accounts. Other IAP subjects (external
+  identities) are bound under the issuer `https://cloud.google.com/iap`.
+- **A session follows the person IAP admits.** A session cookie is honoured
+  only beside an assertion for the identity it is bound to; otherwise the
+  assertion opens a new one. Declared accounts are the exception, so that
+  break-glass sign-in keeps working when IAP is what broke.
+- The linking, MFA and declared-account rules of the 2026-11-24 amendment apply
+  unchanged: MFA is IAP's and Google's to enforce, an account carrying a TOTP
+  secret is refused, and declared and service accounts are never bound.
+
 ## Not decided
 
 - **Mapping directory groups onto roles.** It would move the truth about who

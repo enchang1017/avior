@@ -802,6 +802,84 @@ func TestGoogleAuthConfiguration(t *testing.T) {
 	}
 }
 
+func TestIAPAuthConfiguration(t *testing.T) {
+	valid := map[string]string{
+		"AVIOR_ENV":            "production",
+		"AVIOR_STORE_DSN":      "postgres://x",
+		"AVIOR_TARGET_DSN":     "postgres://target",
+		"AVIOR_SESSION_SECRET": validSecret,
+		"AVIOR_AUTH_MODE":      AuthModeIAP,
+		"AVIOR_IAP_AUDIENCE":   " /projects/123456789/global/backendServices/987654321 ",
+	}
+	merged := func(overrides map[string]string) map[string]string {
+		env := make(map[string]string, len(valid)+len(overrides))
+		for k, v := range valid {
+			env[k] = v
+		}
+		for k, v := range overrides {
+			env[k] = v
+		}
+		return env
+	}
+
+	t.Run("loads iap configuration with developer default and no domain restriction", func(t *testing.T) {
+		setEnv(t, valid)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+		if cfg.AuthMode != AuthModeIAP {
+			t.Errorf("AuthMode = %q, want %q", cfg.AuthMode, AuthModeIAP)
+		}
+		if cfg.IAPAudience != "/projects/123456789/global/backendServices/987654321" {
+			t.Errorf("IAPAudience = %q", cfg.IAPAudience)
+		}
+		if len(cfg.IAPAllowedDomains) != 0 {
+			t.Errorf("IAPAllowedDomains = %v, want empty", cfg.IAPAllowedDomains)
+		}
+		if strings.Join(cfg.IAPDefaultRoles, ",") != "developer" {
+			t.Errorf("IAPDefaultRoles = %v, want [developer]", cfg.IAPDefaultRoles)
+		}
+	})
+
+	t.Run("reads allowed domains, empty default role and other audience shapes", func(t *testing.T) {
+		for _, audience := range []string{
+			"/projects/1/regions/asia-east1/backendServices/2",
+			"/projects/1/apps/my-app",
+		} {
+			setEnv(t, merged(map[string]string{
+				"AVIOR_IAP_AUDIENCE":        audience,
+				"AVIOR_IAP_ALLOWED_DOMAINS": " Example.com , sub.example.com ",
+				"AVIOR_IAP_DEFAULT_ROLE":    "",
+			}))
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load(%s) error = %v", audience, err)
+			}
+			if strings.Join(cfg.IAPAllowedDomains, ",") != "example.com,sub.example.com" {
+				t.Errorf("IAPAllowedDomains = %v", cfg.IAPAllowedDomains)
+			}
+			if len(cfg.IAPDefaultRoles) != 0 {
+				t.Errorf("IAPDefaultRoles = %v, want empty", cfg.IAPDefaultRoles)
+			}
+		}
+	})
+
+	for name, audience := range map[string]string{
+		"missing audience":             "",
+		"project id instead of number": "/projects/my-project/global/backendServices/987654321",
+		"service name instead of id":   "/projects/123456789/global/backendServices/avior-backend",
+		"client id instead of service": "123-abc.apps.googleusercontent.com",
+	} {
+		t.Run("refuses "+name, func(t *testing.T) {
+			setEnv(t, merged(map[string]string{"AVIOR_IAP_AUDIENCE": audience}))
+			if _, err := Load(); err == nil || !strings.Contains(err.Error(), "AVIOR_IAP_AUDIENCE") {
+				t.Errorf("Load() error = %v, want complaint naming AVIOR_IAP_AUDIENCE", err)
+			}
+		})
+	}
+}
+
 func TestTargetLabelDoesNotChangeTheConnection(t *testing.T) {
 	for _, label := range []string{"", "  CDP local  "} {
 		setEnv(t, map[string]string{

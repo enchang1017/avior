@@ -410,39 +410,58 @@ func (s *Store) RolesFor(ctx context.Context, userID uuid.UUID) ([]string, error
 	return roles, nil
 }
 
-// CreateSession stores a session by the hash of its token.
-func (s *Store) CreateSession(ctx context.Context, id, userID uuid.UUID, tokenHash []byte, expiresAt time.Time) error {
-	_, err := s.q.CreateSession(ctx, storegen.CreateSessionParams{
-		ID:        fromUUID(id),
-		UserID:    fromUUID(userID),
-		TokenHash: tokenHash,
-		ExpiresAt: pgtype.Timestamptz{Time: expiresAt, Valid: true},
+// CreateSession stores a session by the hash of its token and records how it
+// was opened in the same transaction.
+func (s *Store) CreateSession(
+	ctx context.Context, id, userID uuid.UUID, tokenHash []byte, expiresAt time.Time, method string,
+) error {
+	return s.tx(ctx, func(q *storegen.Queries) error {
+		if _, err := q.CreateSession(ctx, storegen.CreateSessionParams{
+			ID:        fromUUID(id),
+			UserID:    fromUUID(userID),
+			TokenHash: tokenHash,
+			ExpiresAt: pgtype.Timestamptz{Time: expiresAt, Valid: true},
+		}); err != nil {
+			return fmt.Errorf("create session: %w", err)
+		}
+		if err := q.RecordSignIn(ctx, storegen.RecordSignInParams{
+			ID:        fromUUID(uuid.New()),
+			UserID:    fromUUID(userID),
+			SessionID: fromUUID(id),
+			Method:    method,
+		}); err != nil {
+			return fmt.Errorf("record sign-in: %w", err)
+		}
+		return nil
 	})
-	if err != nil {
-		return fmt.Errorf("create session: %w", err)
-	}
-	return nil
 }
 
-// FindSession returns the session id, its user, and that user's name. Expired
+// FindSession returns the session and the account it belongs to. Expired
 // sessions are filtered out by the query, so a hit is always usable.
-func (s *Store) FindSession(ctx context.Context, tokenHash []byte) (uuid.UUID, uuid.UUID, string, error) {
+func (s *Store) FindSession(ctx context.Context, tokenHash []byte) (auth.StoredSession, error) {
 	row, err := s.q.GetSessionByTokenHash(ctx, tokenHash)
 	if err != nil {
-		return uuid.Nil, uuid.Nil, "", fmt.Errorf("find session: %w", err)
+		return auth.StoredSession{}, fmt.Errorf("find session: %w", err)
 	}
 	if row.Disabled {
-		return uuid.Nil, uuid.Nil, "", errors.New("store: account is disabled")
+		return auth.StoredSession{}, errors.New("store: account is disabled")
 	}
 	id, err := toUUID(row.ID)
 	if err != nil {
-		return uuid.Nil, uuid.Nil, "", err
+		return auth.StoredSession{}, err
 	}
 	userID, err := toUUID(row.UserID)
 	if err != nil {
-		return uuid.Nil, uuid.Nil, "", err
+		return auth.StoredSession{}, err
 	}
-	return id, userID, row.Username, nil
+	return auth.StoredSession{
+		ID:          id,
+		UserID:      userID,
+		Username:    row.Username,
+		Declared:    row.Declared,
+		OIDCIssuer:  row.OidcIssuer,
+		OIDCSubject: row.OidcSubject,
+	}, nil
 }
 
 // DeleteSession removes a session.

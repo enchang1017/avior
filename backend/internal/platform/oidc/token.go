@@ -266,15 +266,22 @@ func parseECKey(key JWK) (*ecdsa.PublicKey, error) {
 }
 
 func decodeClaims(encoded string) (idTokenClaims, error) {
-	raw, err := base64.RawURLEncoding.DecodeString(encoded)
-	if err != nil {
-		return idTokenClaims{}, fmt.Errorf("%w: decode claims", ErrInvalidToken)
-	}
 	var claims idTokenClaims
-	if err := json.Unmarshal(raw, &claims); err != nil {
-		return idTokenClaims{}, fmt.Errorf("%w: parse claims", ErrInvalidToken)
+	if err := decodeJSONSegment(encoded, &claims); err != nil {
+		return idTokenClaims{}, err
 	}
 	return claims, nil
+}
+
+func decodeJSONSegment(encoded string, target any) error {
+	raw, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return fmt.Errorf("%w: decode claims", ErrInvalidToken)
+	}
+	if err := json.Unmarshal(raw, target); err != nil {
+		return fmt.Errorf("%w: parse claims", ErrInvalidToken)
+	}
+	return nil
 }
 
 func validateClaims(claims idTokenClaims, opts VerifyOptions) (VerifiedIdentity, error) {
