@@ -108,6 +108,8 @@ no assertion, one that no longer verifies, or one for somebody else. Then:
 
 A script or agent calling through IAP needs IAP's own credential to get past
 the load balancer, and an Avior API token (FEAT-053) to say who it is in Avior.
+A Google service account is never signed in from IAP's assertion alone: Avior
+refuses to make an operator account for one.
 Send the token in `Authorization: Bearer avior_…` and IAP's in
 `Proxy-Authorization: Bearer <OIDC token>`, so that the two do not collide. A
 request carrying an Avior token acts as the token's owner, never as the

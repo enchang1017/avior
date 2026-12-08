@@ -163,6 +163,9 @@ type harness struct {
 	// sessions is the auth service, so FEAT-077 can attach a Google Workspace
 	// OIDC authenticator backed by a test OIDC server.
 	sessions *auth.Service
+	// authLog holds what the session middleware logged at error level, so
+	// FEAT-078 can check that an internal sign-in failure was recorded.
+	authLog *logRecorder
 }
 
 func newHarness(t *testing.T, limits sqlguard.Limits) *harness {
@@ -382,11 +385,12 @@ func assembleHarness(
 		t.Fatalf("build request validator: %v", err)
 	}
 
+	authLog := &logRecorder{}
 	routes := gen.HandlerWithOptions(gen.NewStrictHandler(server, []gen.StrictMiddlewareFunc{api.Authorise()}), gen.StdHTTPServerOptions{
 		BaseURL: "/api/v1",
 		Middlewares: []gen.MiddlewareFunc{
 			validator,
-			api.Authenticate(sessions, api.WithSecureCookies(secureCookies)),
+			api.Authenticate(sessions, api.WithSecureCookies(secureCookies), api.WithAuthLogger(slog.New(authLog))),
 			api.AuthenticateToken(tokens),
 			api.AuthenticateRelease(shared.store),
 		},
@@ -397,7 +401,7 @@ func assembleHarness(
 
 	return &harness{
 		t: t, server: ts, client: &http.Client{Timeout: 60 * time.Second},
-		lineage: lineageSnapshots, api: server, sessions: sessions,
+		lineage: lineageSnapshots, api: server, sessions: sessions, authLog: authLog,
 	}
 }
 

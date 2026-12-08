@@ -28,6 +28,10 @@ var ErrInvalidCredentials = errors.New("auth: credentials not accepted")
 // never signed in.
 var ErrAccountNotFound = errors.New("auth: no account")
 
+// ErrSessionNotFound reports a token with no live session: unknown, expired,
+// or belonging to a disabled account.
+var ErrSessionNotFound = errors.New("auth: no live session")
+
 // Account is a stored user record.
 type Account struct {
 	ID           uuid.UUID

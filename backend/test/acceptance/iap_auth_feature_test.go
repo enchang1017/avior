@@ -94,7 +94,18 @@ func TestIAPAuthFeature(t *testing.T) {
 			t.Errorf("sign-ins after reuse = %v, want one", methods)
 		}
 		if changes := oidcAccountChanges(t, id); len(changes) != 2 {
-			t.Errorf("%d account changes, want 2 provision rows: %v", len(changes), changes)
+			t.Errorf("%d account changes, want one provision row per default role: %v", len(changes), changes)
+		}
+
+		// A request without a cookie anywhere but the console's start, as a
+		// script or a page's parallel first requests send, is answered as the
+		// operator without opening a session or recording a sign-in.
+		cookieless := iapRequest(t, h, &http.Client{}, "/audit/mine", idp.assertion(t, idp.claims(email, googleID)))
+		if cookieless.status != http.StatusOK || cookieless.session != nil {
+			t.Fatalf("cookieless request: %d, cookie %+v; want 200 and no cookie", cookieless.status, cookieless.session)
+		}
+		if methods := signInMethods(t, id); len(methods) != 1 {
+			t.Errorf("sign-ins after a cookieless request = %v, want one", methods)
 		}
 	})
 
@@ -182,7 +193,7 @@ func TestIAPAuthFeature(t *testing.T) {
 		}
 	})
 
-	t.Run("disabled, svc-, declared and totp accounts are refused while declared still signs in locally", func(t *testing.T) {
+	t.Run("disabled, svc-, google service, declared and totp accounts are refused while declared still signs in locally", func(t *testing.T) {
 		idp := newFakeIAP(t)
 		h := iapHarness(t, limits, idp, nil, []string{"developer"})
 
@@ -197,6 +208,15 @@ func TestIAPAuthFeature(t *testing.T) {
 
 		if resp := iapRequest(t, h, iapClient(t), "/auth/me", idp.assertion(t, idp.claims("svc-bot@example.com", uniqueSubject("svc-1")))); resp.status != http.StatusUnauthorized {
 			t.Errorf("svc- account status = %d, want 401", resp.status)
+		}
+		robot := "uptime-" + uuid.New().String()[:8] + "@my-project.iam.gserviceaccount.com"
+		robotClaims := withClaim(idp.claims(robot, uniqueSubject("robot")), "sub", "accounts.google.com:"+uniqueSubject("robot"))
+		delete(robotClaims, "hd")
+		if resp := iapRequest(t, h, iapClient(t), "/auth/me", idp.assertion(t, robotClaims)); resp.status != http.StatusUnauthorized {
+			t.Errorf("google service account status = %d, want 401", resp.status)
+		}
+		if accountExists(t, robot) {
+			t.Errorf("a google service account was provisioned as an operator")
 		}
 
 		totp := "iap-totp-" + uuid.New().String()[:8] + "@example.com"
@@ -370,6 +390,12 @@ func TestIAPAuthFeature(t *testing.T) {
 		}
 		if accountExists(t, email) {
 			t.Errorf("an unverified assertion provisioned %s", email)
+		}
+		if h.authLog.errorCount() == 0 {
+			t.Errorf("the failure was not logged")
+		}
+		if logged := h.authLog.joinedErrors(); strings.Contains(logged, email) || strings.Contains(logged, googleID) {
+			t.Errorf("the log disclosed the identity: %s", logged)
 		}
 	})
 
@@ -604,7 +630,7 @@ func iapRequestBody(
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if assertion != "" {
-		req.Header.Set(api.IAPAssertionHeader, assertion)
+		req.Header.Set(api.IAPJWTHeader, assertion)
 	}
 	for i := 0; i+1 < len(headers); i += 2 {
 		req.Header.Set(headers[i], headers[i+1])

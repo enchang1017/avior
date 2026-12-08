@@ -48,16 +48,19 @@ var PublicPaths = map[string]bool{
 	"/api/v1/auth/google/callback": true,
 }
 
-// IAPAssertionHeader is the header Identity-Aware Proxy signs the operator's
+// currentUserPath is where the console starts: GET /auth/me.
+const currentUserPath = "/api/v1/auth/me"
+
+// IAPJWTHeader is the header Identity-Aware Proxy signs the operator's
 // identity into. FEAT-078.
-const IAPAssertionHeader = "X-Goog-Iap-Jwt-Assertion"
+const IAPJWTHeader = "X-Goog-Iap-Jwt-Assertion"
 
 // IAPResolver is a SessionResolver that can also stand behind Identity-Aware
 // Proxy. When IAPConfigured reports true, Authenticate hands every request to
 // ResolveIAP instead of resolving the cookie alone.
 type IAPResolver interface {
 	IAPConfigured() bool
-	ResolveIAP(ctx context.Context, token, assertion string) (identity.Caller, *identity.Session, error)
+	ResolveIAP(ctx context.Context, token, assertion string, openSession bool) (identity.Caller, *identity.Session, error)
 }
 
 // AuthenticateOption adjusts Authenticate.
@@ -96,7 +99,10 @@ func Authenticate(resolver SessionResolver, options ...AuthenticateOption) func(
 	if opts.log == nil {
 		opts.log = slog.New(slog.DiscardHandler)
 	}
-	iap, _ := resolver.(IAPResolver)
+	var iap IAPResolver
+	if candidate, ok := resolver.(IAPResolver); ok {
+		iap = candidate
+	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if PublicPaths[r.URL.Path] {
@@ -135,7 +141,11 @@ func authenticateIAP(
 		next.ServeHTTP(w, r)
 		return
 	}
-	caller, session, err := iap.ResolveIAP(r.Context(), token, r.Header.Get(IAPAssertionHeader))
+	// The console asks who it is signed in as when it starts, and that is the
+	// moment a person signs in. Every other request is identified by its
+	// assertion alone.
+	openSession := r.Method == http.MethodGet && r.URL.Path == currentUserPath
+	caller, session, err := iap.ResolveIAP(r.Context(), token, r.Header.Get(IAPJWTHeader), openSession)
 	if err != nil {
 		if !errors.Is(err, auth.ErrInvalidCredentials) {
 			// Neither the assertion nor its claims are logged: the error says

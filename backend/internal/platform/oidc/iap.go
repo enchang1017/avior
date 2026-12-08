@@ -58,7 +58,7 @@ func VerifyIAPAssertion(rawToken string, keys JWKS, opts IAPVerifyOptions) (Veri
 	if err != nil {
 		return VerifiedIdentity{}, err
 	}
-	if header.Alg != "ES256" {
+	if header.Alg != algES256 {
 		return VerifiedIdentity{}, fmt.Errorf("%w: iap assertions are ES256, got %q", ErrInvalidToken, header.Alg)
 	}
 	if header.Kid == "" {
@@ -79,22 +79,35 @@ func VerifyIAPAssertion(rawToken string, keys JWKS, opts IAPVerifyOptions) (Veri
 }
 
 func validateIAPClaims(claims iapClaims, opts IAPVerifyOptions) (VerifiedIdentity, error) {
+	if err := validateIAPEnvelope(claims, opts); err != nil {
+		return VerifiedIdentity{}, err
+	}
+	return iapIdentity(claims, opts.AllowedDomains)
+}
+
+// validateIAPEnvelope checks who minted the assertion, for whom, and when.
+func validateIAPEnvelope(claims iapClaims, opts IAPVerifyOptions) error {
 	if claims.Issuer != IAPIssuer {
-		return VerifiedIdentity{}, fmt.Errorf("%w: unexpected issuer %q", ErrInvalidToken, claims.Issuer)
+		return fmt.Errorf("%w: unexpected issuer %q", ErrInvalidToken, claims.Issuer)
 	}
 	if opts.Audience == "" || len(claims.Audience) != 1 || claims.Audience[0] != opts.Audience {
-		return VerifiedIdentity{}, fmt.Errorf("%w: audience mismatch", ErrInvalidToken)
+		return fmt.Errorf("%w: audience mismatch", ErrInvalidToken)
 	}
 	now := opts.Now
 	if now.IsZero() {
 		now = time.Now()
 	}
 	if claims.ExpiresAt == 0 || now.Add(-clockSkew).Unix() >= claims.ExpiresAt {
-		return VerifiedIdentity{}, fmt.Errorf("%w: assertion expired", ErrInvalidToken)
+		return fmt.Errorf("%w: assertion expired", ErrInvalidToken)
 	}
 	if claims.IssuedAt == 0 || claims.IssuedAt > now.Add(clockSkew).Unix() {
-		return VerifiedIdentity{}, fmt.Errorf("%w: assertion issued in the future", ErrInvalidToken)
+		return fmt.Errorf("%w: assertion issued in the future", ErrInvalidToken)
 	}
+	return nil
+}
+
+// iapIdentity reads who the assertion is about.
+func iapIdentity(claims iapClaims, allowedDomains []string) (VerifiedIdentity, error) {
 	subject := strings.TrimSpace(claims.Subject)
 	if subject == "" {
 		return VerifiedIdentity{}, fmt.Errorf("%w: missing subject", ErrInvalidToken)
@@ -105,8 +118,8 @@ func validateIAPClaims(claims iapClaims, opts IAPVerifyOptions) (VerifiedIdentit
 		return VerifiedIdentity{}, fmt.Errorf("%w: malformed email", ErrInvalidToken)
 	}
 	hostedDomain := strings.ToLower(strings.TrimSpace(claims.HostedDomain))
-	if len(opts.AllowedDomains) > 0 {
-		if hostedDomain == "" || !domainAllowed(hostedDomain, opts.AllowedDomains) || emailDomain != hostedDomain {
+	if len(allowedDomains) > 0 {
+		if hostedDomain == "" || !domainAllowed(hostedDomain, allowedDomains) || emailDomain != hostedDomain {
 			return VerifiedIdentity{}, fmt.Errorf("%w: hosted domain %q is not allowed", ErrInvalidToken, hostedDomain)
 		}
 	}

@@ -10,6 +10,8 @@ import (
 	"github.com/enchang1017/avior/backend/internal/platform/oidc"
 )
 
+const googleServiceAccountDomain = ".gserviceaccount.com"
+
 // resolveOIDCAccount finds, binds or provisions the Avior account for a
 // verified OpenID Connect identity. Google Workspace sign-in (FEAT-077) and
 // Identity-Aware Proxy sign-in (FEAT-078) share it, so the binding rules —
@@ -22,6 +24,12 @@ func resolveOIDCAccount(
 	issuer := strings.TrimSpace(ident.Issuer)
 	subject := strings.TrimSpace(ident.Subject)
 	if username == "" || issuer == "" || subject == "" || identity.IsServiceAccountName(username) {
+		return Account{}, ErrInvalidCredentials
+	}
+	// A Google Cloud service account is nobody's person (FEAT-063). IAP admits
+	// one when its policy grants it access, and an operator account made for
+	// it would hold the default roles with no human behind them.
+	if strings.HasSuffix(username, googleServiceAccountDomain) {
 		return Account{}, ErrInvalidCredentials
 	}
 

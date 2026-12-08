@@ -28,14 +28,27 @@ type IAPKeySource interface {
 	Keys(ctx context.Context, force bool) (oidc.JWKS, error)
 }
 
+// iapForcedRefreshInterval bounds how often an unknown key id may send the
+// gateway back to Google. Without it, every request naming an invented kid is
+// an outbound fetch, which anybody who reaches the gateway can drive.
+const iapForcedRefreshInterval = time.Minute
+
 // HTTPIAPKeys fetches and caches IAP's published keys.
+//
+// One fetch is in flight at a time; a caller that waited on it uses what it
+// fetched. A forced refresh, for a key id not yet seen, happens at most once
+// per iapForcedRefreshInterval.
 type HTTPIAPKeys struct {
 	url    string
 	client *http.Client
+	now    func() time.Time
 
-	mu    sync.RWMutex
-	keys  oidc.JWKS
-	until time.Time
+	fetching sync.Mutex
+
+	mu         sync.RWMutex
+	keys       oidc.JWKS
+	until      time.Time
+	lastForced time.Time
 }
 
 // NewHTTPIAPKeys returns a key source reading url, IAPPublicKeysURL when empty.
@@ -46,20 +59,21 @@ func NewHTTPIAPKeys(url string, timeout time.Duration) *HTTPIAPKeys {
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
-	return &HTTPIAPKeys{url: url, client: &http.Client{Timeout: timeout}}
+	return &HTTPIAPKeys{url: url, client: &http.Client{Timeout: timeout}, now: time.Now}
 }
 
 // Keys implements [IAPKeySource].
 func (k *HTTPIAPKeys) Keys(ctx context.Context, force bool) (oidc.JWKS, error) {
-	if !force {
-		k.mu.RLock()
-		if len(k.keys.Keys) > 0 && time.Now().Before(k.until) {
-			keys := k.keys
-			k.mu.RUnlock()
-			return keys, nil
-		}
-		k.mu.RUnlock()
+	if keys, ok := k.cached(force); ok {
+		return keys, nil
 	}
+	k.fetching.Lock()
+	defer k.fetching.Unlock()
+	// Whoever held the lock may have fetched what this caller needs.
+	if keys, ok := k.cached(force); ok {
+		return keys, nil
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, k.url, nil)
 	if err != nil {
 		return oidc.JWKS{}, fmt.Errorf("build iap key request: %w", err)
@@ -71,11 +85,31 @@ func (k *HTTPIAPKeys) Keys(ctx context.Context, force bool) (oidc.JWKS, error) {
 	if len(keys.Keys) == 0 {
 		return oidc.JWKS{}, errors.New("iap key set contains no keys")
 	}
+	now := k.now()
 	k.mu.Lock()
 	k.keys = keys
-	k.until = time.Now().Add(googleCacheTTL)
+	k.until = now.Add(googleCacheTTL)
+	if force {
+		k.lastForced = now
+	}
 	k.mu.Unlock()
 	return keys, nil
+}
+
+// cached answers from the cache when it may: an unforced read needs keys
+// still fresh, a forced one is refused a fetch while the last forced refresh
+// is recent and gets what is held instead.
+func (k *HTTPIAPKeys) cached(force bool) (oidc.JWKS, bool) {
+	now := k.now()
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+	if len(k.keys.Keys) == 0 {
+		return oidc.JWKS{}, false
+	}
+	if force {
+		return k.keys, !k.lastForced.IsZero() && now.Sub(k.lastForced) < iapForcedRefreshInterval
+	}
+	return k.keys, now.Before(k.until)
 }
 
 // IAPConfig holds what [NewIAPAuthenticator] needs.
@@ -176,20 +210,23 @@ func (s *Service) IAPConfigured() bool {
 // A session is honoured when it belongs to a declared account — the
 // break-glass path, which must keep working when IAP itself is what broke —
 // or when it is bound to the very identity the assertion vouches for.
-// Otherwise a valid assertion opens a new session, returned so the caller can
-// set its cookie; anything else is ErrInvalidCredentials. The unsigned
+// Otherwise a valid assertion identifies the caller for this request, and,
+// when openSession is set, opens a session returned so the caller can set its
+// cookie. Anything else is ErrInvalidCredentials. The unsigned
 // x-goog-authenticated-user-email header is never consulted.
+//
+// openSession is the transport's to decide: opening a session on every
+// request without a cookie would record a sign-in for each call a script
+// makes and for each of a page's parallel first requests.
 func (s *Service) ResolveIAP(
-	ctx context.Context, token, assertion string,
+	ctx context.Context, token, assertion string, openSession bool,
 ) (identity.Caller, *identity.Session, error) {
 	if s.iap == nil {
 		return identity.Caller{}, nil, ErrIAPNotConfigured
 	}
-	var stored *StoredSession
-	if token != "" {
-		if found, err := s.repo.FindSession(ctx, hashToken(token)); err == nil {
-			stored = &found
-		}
+	stored, err := s.findSession(ctx, token)
+	if err != nil {
+		return identity.Caller{}, nil, err
 	}
 	if stored != nil && stored.Declared {
 		caller, err := s.callerOf(ctx, stored.UserID, stored.Username)
@@ -212,9 +249,30 @@ func (s *Service) ResolveIAP(
 	if err != nil {
 		return identity.Caller{}, nil, err
 	}
+	if !openSession {
+		caller, err := s.callerOf(ctx, account.ID, account.Username)
+		return caller, nil, err
+	}
 	session, err := s.open(ctx, account, SignInIAP)
 	if err != nil {
 		return identity.Caller{}, nil, err
 	}
 	return session.Caller, session, nil
+}
+
+// findSession returns the live session token names, or nil when there is
+// none. A store that cannot answer is an error, not an absent session: read
+// as absent it would refuse a break-glass administrator with nothing logged.
+func (s *Service) findSession(ctx context.Context, token string) (*StoredSession, error) {
+	if token == "" {
+		return nil, nil
+	}
+	found, err := s.repo.FindSession(ctx, hashToken(token))
+	if errors.Is(err, ErrSessionNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find session: %w", err)
+	}
+	return &found, nil
 }

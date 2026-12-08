@@ -440,11 +440,14 @@ func (s *Store) CreateSession(
 // sessions are filtered out by the query, so a hit is always usable.
 func (s *Store) FindSession(ctx context.Context, tokenHash []byte) (auth.StoredSession, error) {
 	row, err := s.q.GetSessionByTokenHash(ctx, tokenHash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return auth.StoredSession{}, auth.ErrSessionNotFound
+	}
 	if err != nil {
 		return auth.StoredSession{}, fmt.Errorf("find session: %w", err)
 	}
 	if row.Disabled {
-		return auth.StoredSession{}, errors.New("store: account is disabled")
+		return auth.StoredSession{}, auth.ErrSessionNotFound
 	}
 	id, err := toUUID(row.ID)
 	if err != nil {
