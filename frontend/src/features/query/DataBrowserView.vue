@@ -327,49 +327,65 @@ function returnToBrowse(): void {
       class="flex flex-wrap items-center gap-2 border-b border-line p-3"
       @submit.prevent="load(true)"
     >
-      <label for="browse-column" class="text-xs text-fg-muted">Filter</label>
-      <div class="w-40">
-        <VSelect
-          id="browse-column"
-          v-model="current.column"
-          :options="[{ value: '', label: 'No filter' }, ...options]"
-          :disabled="located !== null || busy"
-        />
+      <div class="flex flex-auto items-center gap-2">
+        <label for="browse-column" class="text-xs text-fg-muted">Filter</label>
+        <div class="w-36 shrink-0">
+          <VSelect
+            id="browse-column"
+            v-model="current.column"
+            size="sm"
+            :options="[{ value: '', label: 'No filter' }, ...options]"
+            :disabled="located !== null || busy"
+          />
+        </div>
+        <label for="browse-operator" class="sr-only">Filter operator</label>
+        <div class="w-32 shrink-0">
+          <VSelect
+            id="browse-operator"
+            v-model="current.operator"
+            size="sm"
+            aria-label="Filter operator"
+            :options="operators"
+            :disabled="located !== null || busy || !current.column"
+          />
+        </div>
+        <div class="min-w-24 flex-1">
+          <VInput
+            v-model="current.value"
+            size="sm"
+            aria-label="Filter value"
+            placeholder="Value"
+            :disabled="located !== null || busy || !current.column || nullFilter"
+            maxlength="4096"
+          />
+        </div>
+        <VButton type="submit" size="sm" :disabled="!ready || busy || located !== null">
+          Apply
+        </VButton>
+        <VButton size="sm" :disabled="!ready || busy || located !== null" @click="clear">
+          Clear
+        </VButton>
       </div>
-      <label for="browse-operator" class="sr-only">Filter operator</label>
-      <div class="w-40">
-        <VSelect
-          id="browse-operator"
-          v-model="current.operator"
-          aria-label="Filter operator"
-          :options="operators"
-          :disabled="located !== null || busy || !current.column"
-        />
+      <div class="flex items-center gap-2">
+        <label for="browse-order" class="text-xs text-fg-muted">Sort</label>
+        <div class="w-36 shrink-0">
+          <VSelect
+            id="browse-order"
+            size="sm"
+            :model-value="current.order"
+            :options="[{ value: '', label: 'Stable default' }, ...options]"
+            :disabled="located !== null || busy"
+            @update:model-value="order"
+          />
+        </div>
+        <VButton
+          size="sm"
+          :disabled="located !== null || busy || !current.order"
+          @click="toggleSort"
+        >
+          {{ current.descending ? 'DESC' : 'ASC' }}
+        </VButton>
       </div>
-      <div class="w-40">
-        <VInput
-          v-model="current.value"
-          aria-label="Filter value"
-          placeholder="Value"
-          :disabled="located !== null || busy || !current.column || nullFilter"
-          maxlength="4096"
-        />
-      </div>
-      <VButton type="submit" :disabled="!ready || busy || located !== null">Apply</VButton>
-      <VButton :disabled="!ready || busy || located !== null" @click="clear">Clear</VButton>
-      <label for="browse-order" class="text-xs text-fg-muted">Sort</label>
-      <div class="w-40">
-        <VSelect
-          id="browse-order"
-          :model-value="current.order"
-          :options="[{ value: '', label: 'Stable default' }, ...options]"
-          :disabled="located !== null || busy"
-          @update:model-value="order"
-        />
-      </div>
-      <VButton :disabled="located !== null || busy || !current.order" @click="toggleSort">
-        {{ current.descending ? 'DESC' : 'ASC' }}
-      </VButton>
     </form>
     <VBanner v-if="error" icon="circle-x">{{ error }}</VBanner>
     <VBanner v-if="panel.verdict?.decision === 'deny'" icon="circle-x">
