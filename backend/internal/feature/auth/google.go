@@ -176,81 +176,11 @@ func (g *GoogleAuthenticator) VerifyCallback(
 		return Account{}, "", fmt.Errorf("google oidc provider: %w", err)
 	}
 
-	account, err := g.resolveAccount(ctx, ident)
+	account, err := resolveOIDCAccount(ctx, g.repo, g.defaultRoles, ident)
 	if err != nil {
 		return Account{}, "", err
 	}
 	return account, flow.Redirect, nil
-}
-
-func (g *GoogleAuthenticator) resolveAccount(ctx context.Context, ident oidc.VerifiedIdentity) (Account, error) {
-	username := strings.ToLower(strings.TrimSpace(ident.Email))
-	issuer := strings.TrimSpace(ident.Issuer)
-	subject := strings.TrimSpace(ident.Subject)
-	if username == "" || issuer == "" || subject == "" || identity.IsServiceAccountName(username) {
-		return Account{}, ErrInvalidCredentials
-	}
-
-	account, err := g.repo.FindAccountByOIDC(ctx, issuer, subject)
-	if err == nil {
-		return checkGoogleAccountEligible(account, issuer, subject)
-	}
-	if !errors.Is(err, ErrAccountNotFound) {
-		return Account{}, fmt.Errorf("lookup google oidc account: %w", err)
-	}
-
-	return g.bindOrProvisionAccount(ctx, username, issuer, subject)
-}
-
-func (g *GoogleAuthenticator) bindOrProvisionAccount(
-	ctx context.Context, username, issuer, subject string,
-) (Account, error) {
-	existing, err := g.repo.FindAccount(ctx, username)
-	if err == nil {
-		// Refuse declared, disabled, service, legacy TOTP-enrolled accounts, or
-		// accounts already bound to a different Google subject (reassigned email).
-		if existing.Declared || existing.Disabled || existing.Service || existing.TOTPSecret != "" {
-			return Account{}, ErrInvalidCredentials
-		}
-		if existing.OIDCIssuer != "" || existing.OIDCSubject != "" {
-			return Account{}, ErrInvalidCredentials
-		}
-		bound, bindErr := g.repo.BindOIDCIdentity(ctx, existing.ID, issuer, subject)
-		if errors.Is(bindErr, ErrAccountNotFound) {
-			return Account{}, ErrInvalidCredentials
-		}
-		if bindErr != nil {
-			return Account{}, fmt.Errorf("bind google oidc account: %w", bindErr)
-		}
-		return checkGoogleAccountEligible(bound, issuer, subject)
-	}
-	if !errors.Is(err, ErrAccountNotFound) {
-		return Account{}, fmt.Errorf("lookup account by email: %w", err)
-	}
-
-	provisioned, err := g.repo.ProvisionOIDCAccount(ctx, username, issuer, subject, g.defaultRoles)
-	if errors.Is(err, ErrAccountNotFound) {
-		return Account{}, ErrInvalidCredentials
-	}
-	if err != nil {
-		return Account{}, fmt.Errorf("provision google oidc account: %w", err)
-	}
-	return checkGoogleAccountEligible(provisioned, issuer, subject)
-}
-
-// checkGoogleAccountEligible enforces ADR 0006, FEAT-056, FEAT-063, and
-// FEAT-077 invariants on any account returned for a Google Workspace sign-in:
-// declared accounts authenticate locally, service accounts never sign in,
-// accounts with legacy Avior TOTP secrets fail closed until migrated, and the
-// persisted (issuer, subject) pair must match the verified ID token.
-func checkGoogleAccountEligible(account Account, issuer, subject string) (Account, error) {
-	if account.Declared || account.Disabled || account.Service || account.TOTPSecret != "" {
-		return Account{}, ErrInvalidCredentials
-	}
-	if account.OIDCIssuer != issuer || account.OIDCSubject != subject {
-		return Account{}, ErrInvalidCredentials
-	}
-	return account, nil
 }
 
 type discoveryDocument struct {
@@ -482,7 +412,13 @@ func (p *HTTPGoogleProvider) fetchJWKS(ctx context.Context, jwksURI string, forc
 }
 
 func (p *HTTPGoogleProvider) doJSON(req *http.Request, target any) error {
-	resp, err := p.client.Do(req)
+	return fetchJSON(p.client, req, target)
+}
+
+// fetchJSON sends req and decodes a 200 response into target, reading at most
+// maxOIDCBodyBytes.
+func fetchJSON(client *http.Client, req *http.Request, target any) error {
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}

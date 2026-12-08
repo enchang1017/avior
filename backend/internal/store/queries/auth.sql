@@ -55,8 +55,16 @@ INSERT INTO user_session (id, user_id, token_hash, expires_at)
 VALUES ($1, $2, $3, $4)
 RETURNING id, user_id, expires_at, created_at;
 
+-- name: RecordSignIn :exec
+-- How the session was opened, written in the transaction that opens it.
+INSERT INTO sign_in (id, user_id, session_id, method)
+VALUES ($1, $2, $3, $4);
+
 -- name: GetSessionByTokenHash :one
-SELECT s.id, s.user_id, s.expires_at, u.username, u.disabled
+-- declared and the OIDC pair let an IAP deployment tell whether the session
+-- still belongs to the identity IAP vouches for on this request.
+SELECT s.id, s.user_id, s.expires_at, u.username, u.disabled, u.declared,
+       u.oidc_issuer, u.oidc_subject
 FROM user_session s
 JOIN app_user u ON u.id = s.user_id
 WHERE s.token_hash = $1 AND s.expires_at > now();

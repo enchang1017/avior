@@ -192,20 +192,26 @@ func (q *Queries) FindOperator(ctx context.Context, id pgtype.UUID) (FindOperato
 }
 
 const getSessionByTokenHash = `-- name: GetSessionByTokenHash :one
-SELECT s.id, s.user_id, s.expires_at, u.username, u.disabled
+SELECT s.id, s.user_id, s.expires_at, u.username, u.disabled, u.declared,
+       u.oidc_issuer, u.oidc_subject
 FROM user_session s
 JOIN app_user u ON u.id = s.user_id
 WHERE s.token_hash = $1 AND s.expires_at > now()
 `
 
 type GetSessionByTokenHashRow struct {
-	ID        pgtype.UUID
-	UserID    pgtype.UUID
-	ExpiresAt pgtype.Timestamptz
-	Username  string
-	Disabled  bool
+	ID          pgtype.UUID
+	UserID      pgtype.UUID
+	ExpiresAt   pgtype.Timestamptz
+	Username    string
+	Disabled    bool
+	Declared    bool
+	OidcIssuer  string
+	OidcSubject string
 }
 
+// declared and the OIDC pair let an IAP deployment tell whether the session
+// still belongs to the identity IAP vouches for on this request.
 func (q *Queries) GetSessionByTokenHash(ctx context.Context, tokenHash []byte) (GetSessionByTokenHashRow, error) {
 	row := q.db.QueryRow(ctx, getSessionByTokenHash, tokenHash)
 	var i GetSessionByTokenHashRow
@@ -215,6 +221,9 @@ func (q *Queries) GetSessionByTokenHash(ctx context.Context, tokenHash []byte) (
 		&i.ExpiresAt,
 		&i.Username,
 		&i.Disabled,
+		&i.Declared,
+		&i.OidcIssuer,
+		&i.OidcSubject,
 	)
 	return i, err
 }
@@ -641,6 +650,29 @@ func (q *Queries) RecordProvision(ctx context.Context, arg RecordProvisionParams
 		arg.Kind,
 		arg.Name,
 		arg.Created,
+	)
+	return err
+}
+
+const recordSignIn = `-- name: RecordSignIn :exec
+INSERT INTO sign_in (id, user_id, session_id, method)
+VALUES ($1, $2, $3, $4)
+`
+
+type RecordSignInParams struct {
+	ID        pgtype.UUID
+	UserID    pgtype.UUID
+	SessionID pgtype.UUID
+	Method    string
+}
+
+// How the session was opened, written in the transaction that opens it.
+func (q *Queries) RecordSignIn(ctx context.Context, arg RecordSignInParams) error {
+	_, err := q.db.Exec(ctx, recordSignIn,
+		arg.ID,
+		arg.UserID,
+		arg.SessionID,
+		arg.Method,
 	)
 	return err
 }

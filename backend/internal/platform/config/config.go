@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -179,6 +180,13 @@ type Config struct {
 	GoogleIssuerURL      string
 	GoogleTimeout        time.Duration
 
+	// Identity-Aware Proxy settings, read only when AuthMode is AuthModeIAP.
+	// IAPAudience is required; an empty IAPAllowedDomains leaves the domain to
+	// IAP's own access policy.
+	IAPAudience       string
+	IAPAllowedDomains []string
+	IAPDefaultRoles   []string
+
 	// LocalAccountsFile declares accounts that always work, whatever the
 	// directory says. FEAT-056. Empty declares none.
 	LocalAccountsFile string
@@ -247,7 +255,18 @@ const (
 	AuthModeTrustedLocal = "trusted-local"
 	AuthModeLDAP         = "ldap"
 	AuthModeGoogle       = "google"
+	// AuthModeIAP trusts Google Cloud Identity-Aware Proxy's signed assertion
+	// for who the operator is. FEAT-078. Like the directory and Google
+	// Workspace, IAP vouches for identity only; roles stay in Avior's store.
+	AuthModeIAP = "iap"
 )
+
+// iapAudience is the shape of the aud claim IAP mints: a global or regional
+// backend service, or an App Engine app. Checked at startup so the commonest
+// mistake — a project id or a service name where the numbers belong — stops
+// the gateway instead of refusing every operator.
+var iapAudience = regexp.MustCompile(
+	`^/projects/[0-9]+/(global/backendServices/[0-9]+|regions/[a-z0-9-]+/backendServices/[0-9]+|apps/[a-z0-9-]+)$`)
 
 // DefaultGoogleIssuerURL is Google's canonical OpenID Connect issuer.
 const DefaultGoogleIssuerURL = "https://accounts.google.com"
@@ -285,6 +304,9 @@ func Load() (*Config, error) {
 		GoogleDefaultRoles:   roleList(stringSet("AVIOR_GOOGLE_DEFAULT_ROLE", "developer")),
 		GoogleIssuerURL:      strings.TrimRight(stringOr("AVIOR_GOOGLE_ISSUER_URL", DefaultGoogleIssuerURL), "/"),
 		GoogleTimeout:        durationOr("AVIOR_GOOGLE_TIMEOUT", 5*time.Second),
+		IAPAudience:          strings.TrimSpace(stringOr("AVIOR_IAP_AUDIENCE", "")),
+		IAPAllowedDomains:    domainList(stringSet("AVIOR_IAP_ALLOWED_DOMAINS", "")),
+		IAPDefaultRoles:      roleList(stringSet("AVIOR_IAP_DEFAULT_ROLE", "developer")),
 		LocalAccountsFile:    stringOr("AVIOR_LOCAL_ACCOUNTS_FILE", ""),
 		WriteDSN:             stringOr("AVIOR_WRITE_DSN", ""),
 		TargetDSN:            stringOr("AVIOR_TARGET_DSN", ""),
@@ -381,6 +403,8 @@ func (c *Config) validateAuth() error {
 		return c.validateLDAP()
 	case AuthModeGoogle:
 		return c.validateGoogle()
+	case AuthModeIAP:
+		return c.validateIAP()
 	case AuthModeTrustedLocal:
 		if !c.IsDevelopment() {
 			return fmt.Errorf(
@@ -389,9 +413,24 @@ func (c *Config) validateAuth() error {
 		}
 		return nil
 	default:
-		return fmt.Errorf("AVIOR_AUTH_MODE must be %s, %s, %s or %s, got %q",
-			AuthModeStore, AuthModeLDAP, AuthModeGoogle, AuthModeTrustedLocal, c.AuthMode)
+		return fmt.Errorf("AVIOR_AUTH_MODE must be %s, %s, %s, %s or %s, got %q",
+			AuthModeStore, AuthModeLDAP, AuthModeGoogle, AuthModeIAP, AuthModeTrustedLocal, c.AuthMode)
 	}
+}
+
+// validateIAP refuses to start without the audience. Verifying an assertion
+// without it would accept one minted for any IAP-protected service, in any
+// project, replayed here.
+func (c *Config) validateIAP() error {
+	if c.IAPAudience == "" {
+		return fmt.Errorf("AVIOR_IAP_AUDIENCE is required when AVIOR_AUTH_MODE=%s", AuthModeIAP)
+	}
+	if !iapAudience.MatchString(c.IAPAudience) {
+		return fmt.Errorf(
+			"AVIOR_IAP_AUDIENCE must look like /projects/<PROJECT_NUMBER>/global/backendServices/<SERVICE_ID>, got %q",
+			c.IAPAudience)
+	}
+	return nil
 }
 
 func (c *Config) validateGoogle() error {

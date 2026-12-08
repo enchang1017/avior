@@ -55,6 +55,8 @@ type Querier interface {
 	// FEAT-071 phases 2 and 3. The snapshot job's history.
 	GetObservatoryDatabaseState(ctx context.Context, arg GetObservatoryDatabaseStateParams) (ObservatoryDatabaseState, error)
 	GetRelease(ctx context.Context, id pgtype.UUID) (GetReleaseRow, error)
+	// declared and the OIDC pair let an IAP deployment tell whether the session
+	// still belongs to the identity IAP vouches for on this request.
 	GetSessionByTokenHash(ctx context.Context, tokenHash []byte) (GetSessionByTokenHashRow, error)
 	// FEAT-077. Looks up an operator by their verified OpenID Connect issuer and
 	// subject. Indexed by app_user_oidc_identity_key.
@@ -247,6 +249,8 @@ type Querier interface {
 	// compares against what this entry itself caused rather than being refused as
 	// drift by its own change.
 	RecordResumeDigest(ctx context.Context, arg RecordResumeDigestParams) error
+	// How the session was opened, written in the transaction that opens it.
+	RecordSignIn(ctx context.Context, arg RecordSignInParams) error
 	// The governed server this deployment was configured to reach, recorded so that
 	// an audit row can reference it.
 	//

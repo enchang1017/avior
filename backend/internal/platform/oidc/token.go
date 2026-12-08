@@ -127,6 +127,11 @@ func (b *flexibleBool) UnmarshalJSON(data []byte) error {
 
 const clockSkew = time.Minute
 
+const (
+	algRS256 = "RS256"
+	algES256 = "ES256"
+)
+
 // VerifyIDToken validates the JWS signature and Google Workspace claims of
 // rawToken against keys.
 func VerifyIDToken(rawToken string, keys JWKS, opts VerifyOptions) (VerifiedIdentity, error) {
@@ -162,7 +167,7 @@ func decodeHeader(encoded string) (jwsHeader, error) {
 		return jwsHeader{}, fmt.Errorf("%w: parse header", ErrInvalidToken)
 	}
 	// Asymmetric algorithms only: prevents alg=none and HS256 confusion attacks.
-	if header.Alg != "RS256" && header.Alg != "ES256" {
+	if header.Alg != algRS256 && header.Alg != algES256 {
 		return jwsHeader{}, fmt.Errorf("%w: unsupported alg %q", ErrInvalidToken, header.Alg)
 	}
 	return header, nil
@@ -194,7 +199,7 @@ func verifySignature(alg string, key JWK, signingInput, encodedSig string) error
 	digest := sha256.Sum256([]byte(signingInput))
 
 	switch alg {
-	case "RS256":
+	case algRS256:
 		pub, err := parseRSAKey(key)
 		if err != nil {
 			return err
@@ -203,7 +208,7 @@ func verifySignature(alg string, key JWK, signingInput, encodedSig string) error
 			return fmt.Errorf("%w: rsa signature verification failed", ErrInvalidToken)
 		}
 		return nil
-	case "ES256":
+	case algES256:
 		pub, err := parseECKey(key)
 		if err != nil {
 			return err
@@ -266,15 +271,22 @@ func parseECKey(key JWK) (*ecdsa.PublicKey, error) {
 }
 
 func decodeClaims(encoded string) (idTokenClaims, error) {
-	raw, err := base64.RawURLEncoding.DecodeString(encoded)
-	if err != nil {
-		return idTokenClaims{}, fmt.Errorf("%w: decode claims", ErrInvalidToken)
-	}
 	var claims idTokenClaims
-	if err := json.Unmarshal(raw, &claims); err != nil {
-		return idTokenClaims{}, fmt.Errorf("%w: parse claims", ErrInvalidToken)
+	if err := decodeJSONSegment(encoded, &claims); err != nil {
+		return idTokenClaims{}, err
 	}
 	return claims, nil
+}
+
+func decodeJSONSegment(encoded string, target any) error {
+	raw, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return fmt.Errorf("%w: decode claims", ErrInvalidToken)
+	}
+	if err := json.Unmarshal(raw, target); err != nil {
+		return fmt.Errorf("%w: parse claims", ErrInvalidToken)
+	}
+	return nil
 }
 
 func validateClaims(claims idTokenClaims, opts VerifyOptions) (VerifiedIdentity, error) {

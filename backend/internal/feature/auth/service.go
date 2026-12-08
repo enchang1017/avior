@@ -28,6 +28,10 @@ var ErrInvalidCredentials = errors.New("auth: credentials not accepted")
 // never signed in.
 var ErrAccountNotFound = errors.New("auth: no account")
 
+// ErrSessionNotFound reports a token with no live session: unknown, expired,
+// or belonging to a disabled account.
+var ErrSessionNotFound = errors.New("auth: no live session")
+
 // Account is a stored user record.
 type Account struct {
 	ID           uuid.UUID
@@ -50,6 +54,29 @@ type Account struct {
 	OIDCSubject string
 }
 
+// StoredSession is a live session and the facts about its account that decide
+// whether it may still be used.
+type StoredSession struct {
+	ID       uuid.UUID
+	UserID   uuid.UUID
+	Username string
+	// Declared, OIDCIssuer and OIDCSubject let an IAP deployment check that a
+	// session belongs to the identity IAP vouches for on the request carrying
+	// it, so a browser handed to somebody else does not keep the first
+	// person's session.
+	Declared    bool
+	OIDCIssuer  string
+	OIDCSubject string
+}
+
+// How a session was opened, recorded with it so the trail says which path an
+// operator came through.
+const (
+	SignInPassword = "password"
+	SignInGoogle   = "google"
+	SignInIAP      = "iap"
+)
+
 // Repository is the storage this slice needs.
 type Repository interface {
 	FindAccount(ctx context.Context, username string) (Account, error)
@@ -65,8 +92,10 @@ type Repository interface {
 	// operator with (issuer, subject) bound atomically in the same transaction.
 	ProvisionOIDCAccount(ctx context.Context, username, issuer, subject string, roles []string) (Account, error)
 	RolesFor(ctx context.Context, userID uuid.UUID) ([]string, error)
-	CreateSession(ctx context.Context, id, userID uuid.UUID, tokenHash []byte, expiresAt time.Time) error
-	FindSession(ctx context.Context, tokenHash []byte) (uuid.UUID, uuid.UUID, string, error)
+	// CreateSession stores the session and records method in the same
+	// transaction.
+	CreateSession(ctx context.Context, id, userID uuid.UUID, tokenHash []byte, expiresAt time.Time, method string) error
+	FindSession(ctx context.Context, tokenHash []byte) (StoredSession, error)
 	DeleteSession(ctx context.Context, id uuid.UUID) error
 }
 
@@ -76,6 +105,7 @@ type Service struct {
 	repo     Repository
 	verifier CredentialVerifier
 	google   *GoogleAuthenticator
+	iap      *IAPAuthenticator
 	ttl      time.Duration
 	now      func() time.Time
 }
@@ -129,7 +159,7 @@ func (s *Service) CompleteGoogleAuth(
 	if err != nil {
 		return nil, "", err
 	}
-	session, err := s.open(ctx, account)
+	session, err := s.open(ctx, account, SignInGoogle)
 	if err != nil {
 		return nil, "", err
 	}
@@ -142,10 +172,10 @@ func (s *Service) Authenticate(ctx context.Context, username, password, code str
 	if err != nil {
 		return nil, ErrInvalidCredentials
 	}
-	return s.open(ctx, account)
+	return s.open(ctx, account, SignInPassword)
 }
 
-func (s *Service) open(ctx context.Context, account Account) (*identity.Session, error) {
+func (s *Service) open(ctx context.Context, account Account, method string) (*identity.Session, error) {
 	roles, err := s.repo.RolesFor(ctx, account.ID)
 	if err != nil {
 		return nil, fmt.Errorf("load roles: %w", err)
@@ -158,7 +188,7 @@ func (s *Service) open(ctx context.Context, account Account) (*identity.Session,
 	expiresAt := s.now().Add(s.ttl)
 	digest := hashToken(token)
 
-	if err := s.repo.CreateSession(ctx, uuid.New(), account.ID, digest, expiresAt); err != nil {
+	if err := s.repo.CreateSession(ctx, uuid.New(), account.ID, digest, expiresAt, method); err != nil {
 		return nil, fmt.Errorf("create session: %w", err)
 	}
 	return &identity.Session{
@@ -175,10 +205,14 @@ func (s *Service) open(ctx context.Context, account Account) (*identity.Session,
 
 // Resolve turns a session token into the caller it belongs to.
 func (s *Service) Resolve(ctx context.Context, token string) (identity.Caller, error) {
-	_, userID, username, err := s.repo.FindSession(ctx, hashToken(token))
+	stored, err := s.repo.FindSession(ctx, hashToken(token))
 	if err != nil {
 		return identity.Caller{}, ErrInvalidCredentials
 	}
+	return s.callerOf(ctx, stored.UserID, stored.Username)
+}
+
+func (s *Service) callerOf(ctx context.Context, userID uuid.UUID, username string) (identity.Caller, error) {
 	roles, err := s.repo.RolesFor(ctx, userID)
 	if err != nil {
 		return identity.Caller{}, fmt.Errorf("load roles: %w", err)
@@ -197,12 +231,12 @@ func (s *Service) Resolve(ctx context.Context, token string) (identity.Caller, e
 // cookie, must succeed: the caller's intent is already satisfied, and reporting
 // a failure would leave a client retrying something that cannot be done.
 func (s *Service) Revoke(ctx context.Context, token string) error {
-	id, _, _, err := s.repo.FindSession(ctx, hashToken(token))
+	stored, err := s.repo.FindSession(ctx, hashToken(token))
 	if err != nil {
 		//nolint:nilerr // revoking an unknown session is already satisfied
 		return nil
 	}
-	if err := s.repo.DeleteSession(ctx, id); err != nil {
+	if err := s.repo.DeleteSession(ctx, stored.ID); err != nil {
 		return fmt.Errorf("delete session: %w", err)
 	}
 	return nil

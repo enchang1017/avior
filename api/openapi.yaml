@@ -4514,7 +4514,7 @@ components:
       properties:
         mode:
           type: string
-          enum: [store, ldap, google, trusted-local]
+          enum: [store, ldap, google, iap, trusted-local]
         password:
           type: boolean
           description: Whether POST /auth/login accepts credentials.
